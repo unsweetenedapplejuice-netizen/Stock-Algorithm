@@ -11,6 +11,7 @@ import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 from scipy.cluster.hierarchy import dendrogram, fcluster, linkage
@@ -23,6 +24,8 @@ SYMBOLS = ("GOOGL", "MSFT", "TSLA")
 HORIZON_OBSERVATIONS = 6
 BAR_MINUTES = 5
 CLUSTER_COUNT = 10
+MAX_ORDERS_PER_SYMBOL_PER_DAY = 5
+MAX_ORDERS_PER_DAY = MAX_ORDERS_PER_SYMBOL_PER_DAY * len(SYMBOLS)
 SIGNAL_THRESHOLDS = {
     "GOOGL": (0.5, 0.0),
     "MSFT": (1.0, 0.0),
@@ -309,11 +312,19 @@ def get_credentials():
     return key, secret
 
 
+def make_bar_order_id(symbol, bar_timestamp):
+    timestamp = pd.Timestamp(bar_timestamp)
+    if timestamp.tzinfo is None:
+        raise ValueError("Bar timestamp must include a timezone.")
+    timestamp = timestamp.tz_convert("UTC")
+    return f"hc-{symbol}-{timestamp.strftime('%Y%m%dT%H%M%S')}"
+
+
 def submit_paper_orders(trading_client, decisions, order_notional):
-    """Submit paper orders only; buys open long positions and sells close them."""
+    """Submit paper orders within daily and per-bar limits."""
     try:
-        from alpaca.trading.enums import OrderSide, TimeInForce
-        from alpaca.trading.requests import MarketOrderRequest
+        from alpaca.trading.enums import OrderSide, QueryOrderStatus, TimeInForce
+        from alpaca.trading.requests import GetOrdersRequest, MarketOrderRequest
     except ImportError as exc:
         raise SystemExit(
             "Missing alpaca-py. Install project dependencies with "
@@ -325,11 +336,68 @@ def submit_paper_orders(trading_client, decisions, order_notional):
         print(f"Market is closed; no orders submitted. Next open: {clock.next_open}")
         return
 
+    if not decisions:
+        print("No stock decisions are available; no orders submitted.")
+        return
+
+    now_ny = datetime.now(ZoneInfo("America/New_York"))
+    start_of_day = now_ny.replace(hour=0, minute=0, second=0, microsecond=0)
+    today_orders = trading_client.get_orders(
+        filter=GetOrdersRequest(
+            status=QueryOrderStatus.ALL,
+            after=start_of_day.astimezone(timezone.utc),
+            until=now_ny.astimezone(timezone.utc),
+            limit=500,
+            symbols=list(SYMBOLS),
+        )
+    )
+    if not isinstance(today_orders, list):
+        raise RuntimeError("Alpaca returned an unexpected order-list response.")
+    if len(today_orders) >= 500:
+        raise RuntimeError(
+            "At least 500 orders were returned for today; refusing to trade "
+            "because the daily limits cannot be verified safely."
+        )
+
+    daily_order_counts = {
+        symbol: sum(order.symbol == symbol for order in today_orders)
+        for symbol in SYMBOLS
+    }
+    seen_bar_order_ids = {
+        symbol: {
+            order.client_order_id
+            for order in today_orders
+            if order.symbol == symbol and order.client_order_id
+        }
+        for symbol in SYMBOLS
+    }
+    total_orders_today = sum(daily_order_counts.values())
+
     positions = {
         position.symbol: position
         for position in trading_client.get_all_positions()
     }
     for symbol, decision in decisions.items():
+        if decision["signal"] not in ("BUY", "SELL"):
+            continue
+
+        client_order_id = make_bar_order_id(symbol, decision["timestamp"])
+        if client_order_id in seen_bar_order_ids[symbol]:
+            print(
+                f"{symbol}: skipped; an order was already submitted for "
+                f"bar {decision['timestamp']}."
+            )
+            continue
+        if daily_order_counts[symbol] >= MAX_ORDERS_PER_SYMBOL_PER_DAY:
+            print(
+                f"{symbol}: skipped; daily limit of "
+                f"{MAX_ORDERS_PER_SYMBOL_PER_DAY} orders reached."
+            )
+            continue
+        if total_orders_today >= MAX_ORDERS_PER_DAY:
+            print(f"Daily limit of {MAX_ORDERS_PER_DAY} total orders reached.")
+            break
+
         position = positions.get(symbol)
         if decision["signal"] == "BUY":
             if position is not None:
@@ -340,6 +408,7 @@ def submit_paper_orders(trading_client, decisions, order_notional):
                 notional=order_notional,
                 side=OrderSide.BUY,
                 time_in_force=TimeInForce.DAY,
+                client_order_id=client_order_id,
             )
             trading_client.submit_order(order_data=request)
             print(f"{symbol}: PAPER BUY submitted (notional=${order_notional:.2f}).")
@@ -356,9 +425,16 @@ def submit_paper_orders(trading_client, decisions, order_notional):
                 qty=quantity,
                 side=OrderSide.SELL,
                 time_in_force=TimeInForce.DAY,
+                client_order_id=client_order_id,
             )
             trading_client.submit_order(order_data=request)
             print(f"{symbol}: PAPER SELL submitted (qty={quantity:g}).")
+        else:
+            continue
+
+        daily_order_counts[symbol] += 1
+        total_orders_today += 1
+        seen_bar_order_ids[symbol].add(client_order_id)
 
 
 def parse_args():
@@ -457,6 +533,7 @@ def main():
             "cluster_id": cluster_id,
             "average_change": average_change,
             "live_price": live_price,
+            "timestamp": timestamp,
         }
         print(
             f"{symbol}: latest completed bar {timestamp}, "
