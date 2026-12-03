@@ -23,8 +23,11 @@ SYMBOLS = ("GOOGL", "MSFT", "TSLA")
 HORIZON_OBSERVATIONS = 6
 BAR_MINUTES = 5
 CLUSTER_COUNT = 10
-BUY_THRESHOLD_DOLLARS = 1.0
-SELL_THRESHOLD_DOLLARS = -1.0
+SIGNAL_THRESHOLDS = {
+    "GOOGL": (0.5, 0.0),
+    "MSFT": (1.0, 0.0),
+    "TSLA": (0.1, -1.0),
+}
 FEATURES = [
     "recent_return",
     "rolling_volatility",
@@ -125,8 +128,8 @@ def save_dendrogram(linkage_matrix, symbol, output_dir):
 
 def signal_for_average_change(
     average_change,
-    buy_threshold=BUY_THRESHOLD_DOLLARS,
-    sell_threshold=SELL_THRESHOLD_DOLLARS,
+    buy_threshold,
+    sell_threshold,
 ):
     if average_change > buy_threshold:
         return "BUY"
@@ -140,10 +143,9 @@ def fit_stock_clusters(
     symbol,
     cluster_count,
     plot_dir=None,
-    buy_threshold=BUY_THRESHOLD_DOLLARS,
-    sell_threshold=SELL_THRESHOLD_DOLLARS,
 ):
     """Fit clusters on earlier bars and report performance on later bars."""
+    buy_threshold, sell_threshold = SIGNAL_THRESHOLDS[symbol]
     stock = frame.loc[frame["symbol"] == symbol].sort_values("ts_utc").copy()
     labeled = stock.dropna(subset=["future_change"]).reset_index(drop=True)
     split_at = int(len(labeled) * 0.8)
@@ -266,8 +268,8 @@ def get_live_features(data_client, symbol):
 def get_cluster_signal(
     model,
     features,
-    buy_threshold=BUY_THRESHOLD_DOLLARS,
-    sell_threshold=SELL_THRESHOLD_DOLLARS,
+    buy_threshold,
+    sell_threshold,
 ):
     """Return cluster id, historical cluster mean, and its trading signal."""
     cluster_id = int(
@@ -383,27 +385,11 @@ def parse_args():
         default=10.0,
         help="Dollar value per paper buy order (default: $10).",
     )
-    parser.add_argument(
-        "--buy-threshold",
-        type=float,
-        default=BUY_THRESHOLD_DOLLARS,
-        help="Minimum cluster mean future increase, in dollars per share, to buy.",
-    )
-    parser.add_argument(
-        "--sell-threshold",
-        type=float,
-        default=SELL_THRESHOLD_DOLLARS,
-        help="Cluster mean future decrease, in dollars per share, at which to sell.",
-    )
     args = parser.parse_args()
     if args.clusters < 2:
         parser.error("--clusters must be at least 2.")
     if args.order_notional <= 0:
         parser.error("--order-notional must be greater than zero.")
-    if args.buy_threshold <= 0:
-        parser.error("--buy-threshold must be greater than zero.")
-    if args.sell_threshold >= 0:
-        parser.error("--sell-threshold must be less than zero.")
     return args
 
 
@@ -420,10 +406,13 @@ def main():
         f"Signals use mean future close-price change over the next "
         f"{HORIZON_OBSERVATIONS} stored observations."
     )
-    print(
-        f"BUY if cluster mean > ${args.buy_threshold:.2f}; "
-        f"SELL if < ${args.sell_threshold:.2f}; otherwise HOLD."
-    )
+    print("Per-stock signal thresholds (dollars per share):")
+    for symbol in SYMBOLS:
+        buy_threshold, sell_threshold = SIGNAL_THRESHOLDS[symbol]
+        print(
+            f"  {symbol}: BUY if > ${buy_threshold:.2f}; "
+            f"SELL if < ${sell_threshold:.2f}; otherwise HOLD."
+        )
     print(
         "Clustering is trained on the first 80% of labeled observations; "
         "the final six training observations are purged before the holdout."
@@ -435,8 +424,6 @@ def main():
             symbol,
             args.clusters,
             plot_dir,
-            args.buy_threshold,
-            args.sell_threshold,
         )
 
     key, secret = get_credentials()
@@ -461,8 +448,7 @@ def main():
         cluster_id, average_change, signal = get_cluster_signal(
             models[symbol],
             live_features,
-            args.buy_threshold,
-            args.sell_threshold,
+            *SIGNAL_THRESHOLDS[symbol],
         )
         live_price = float(live_features["close"].iloc[0])
         timestamp = live_features["ts_utc"].iloc[0]
