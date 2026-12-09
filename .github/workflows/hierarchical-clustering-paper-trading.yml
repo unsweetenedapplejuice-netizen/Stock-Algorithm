@@ -3,8 +3,8 @@ name: Hierarchical Clustering Paper Trading
 on:
   workflow_dispatch:
   schedule:
-    # 18:20 UTC is 12:20 Central during standard time and 13:20 during daylight time.
-    - cron: "20 18 * * 1-5"
+    # Three weekday runs, two hours apart; scheduled in UTC.
+    - cron: "15 15,17,19 * * 1-5"
 
 permissions:
   contents: read

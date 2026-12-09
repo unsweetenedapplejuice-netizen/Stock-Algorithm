@@ -3,8 +3,8 @@ name: Linear Regression Paper Trading
 on:
   workflow_dispatch:
   schedule:
-    # Stagger this after the hierarchical-clustering workflow.
-    - cron: "25 18 * * 1-5"
+    # Three weekday runs, two hours apart, five minutes after clustering.
+    - cron: "20 15,17,19 * * 1-5"
 
 permissions:
   contents: read
