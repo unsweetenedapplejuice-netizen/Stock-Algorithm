@@ -24,7 +24,7 @@ SYMBOLS = ("GOOGL", "MSFT", "TSLA")
 HORIZON_OBSERVATIONS = 6
 BAR_MINUTES = 5
 CLUSTER_COUNT = 10
-MAX_ORDERS_PER_SYMBOL_PER_DAY = 5
+MAX_ORDERS_PER_SYMBOL_PER_DAY = 4
 MAX_ORDERS_PER_DAY = MAX_ORDERS_PER_SYMBOL_PER_DAY * len(SYMBOLS)
 SIGNAL_THRESHOLDS = {
     "GOOGL": (0.5, 0.0),
@@ -493,6 +493,10 @@ def main():
     print(
         "Clustering is trained on the first 80% of labeled observations; "
         "the final six training observations are purged before the holdout."
+    )
+    print(
+        f"Order limits: {MAX_ORDERS_PER_SYMBOL_PER_DAY} orders per stock per "
+        f"New York trading day; {MAX_ORDERS_PER_DAY} total for this algorithm."
     )
 
     for symbol in SYMBOLS:

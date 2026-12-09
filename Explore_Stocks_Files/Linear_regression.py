@@ -10,6 +10,7 @@ import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 from sklearn.linear_model import LinearRegression
@@ -24,6 +25,8 @@ HORIZON_BARS = 6
 MIN_TRAINING_ROWS = 100
 HOLDOUT_FRACTION = 0.2
 BAR_MINUTES = 5
+MAX_ORDERS_PER_SYMBOL_PER_DAY = 4
+MAX_ORDERS_PER_DAY = MAX_ORDERS_PER_SYMBOL_PER_DAY * len(SYMBOLS)
 
 
 def load_training_data():
@@ -180,7 +183,7 @@ def make_live_features(bars):
     feature_rows = frame.dropna(subset=FEATURES)
     if feature_rows.empty:
         return None
-    return feature_rows[FEATURES].tail(1)
+    return feature_rows[FEATURES + ["timestamp"]].tail(1)
 
 
 def fetch_latest_bars(data_client, symbol):
@@ -214,21 +217,86 @@ def get_decision(prediction, buy_threshold, sell_threshold):
     return "HOLD"
 
 
+def make_bar_order_id(symbol, bar_timestamp):
+    timestamp = pd.Timestamp(bar_timestamp)
+    if timestamp.tzinfo is None:
+        raise ValueError("Bar timestamp must include a timezone.")
+    timestamp = timestamp.tz_convert("UTC")
+    return f"lr-{symbol}-{timestamp.strftime('%Y%m%dT%H%M%S')}"
+
+
 def submit_paper_orders(trading_client, decisions, order_notional):
-    """Submit conservative paper orders; never connects to a live account."""
-    from alpaca.trading.enums import OrderSide, TimeInForce
-    from alpaca.trading.requests import MarketOrderRequest
+    """Submit paper orders subject to daily and per-bar order limits."""
+    from alpaca.trading.enums import OrderSide, QueryOrderStatus, TimeInForce
+    from alpaca.trading.requests import GetOrdersRequest, MarketOrderRequest
 
     clock = trading_client.get_clock()
     if not clock.is_open:
         print(f"Market is closed; no orders submitted. Next open: {clock.next_open}")
         return
 
+    if not decisions:
+        print("No stock decisions are available; no orders submitted.")
+        return
+
+    now_ny = datetime.now(ZoneInfo("America/New_York"))
+    start_of_day = now_ny.replace(hour=0, minute=0, second=0, microsecond=0)
+    today_orders = trading_client.get_orders(
+        filter=GetOrdersRequest(
+            status=QueryOrderStatus.ALL,
+            after=start_of_day.astimezone(timezone.utc),
+            until=now_ny.astimezone(timezone.utc),
+            limit=500,
+            symbols=list(SYMBOLS),
+        )
+    )
+    if not isinstance(today_orders, list):
+        raise RuntimeError("Alpaca returned an unexpected order-list response.")
+    if len(today_orders) >= 500:
+        raise RuntimeError(
+            "At least 500 orders were returned for today; refusing to trade "
+            "because the daily limits cannot be verified safely."
+        )
+
+    daily_order_counts = {
+        symbol: sum(order.symbol == symbol for order in today_orders)
+        for symbol in SYMBOLS
+    }
+    seen_bar_order_ids = {
+        symbol: {
+            order.client_order_id
+            for order in today_orders
+            if order.symbol == symbol and order.client_order_id
+        }
+        for symbol in SYMBOLS
+    }
+    total_orders_today = sum(daily_order_counts.values())
+
     positions = {
         position.symbol: position
         for position in trading_client.get_all_positions()
     }
     for symbol, decision in decisions.items():
+        if decision["signal"] not in ("BUY", "SELL"):
+            continue
+
+        client_order_id = make_bar_order_id(symbol, decision["timestamp"])
+        if client_order_id in seen_bar_order_ids[symbol]:
+            print(
+                f"{symbol}: skipped; an order was already submitted for "
+                f"bar {decision['timestamp']}."
+            )
+            continue
+        if daily_order_counts[symbol] >= MAX_ORDERS_PER_SYMBOL_PER_DAY:
+            print(
+                f"{symbol}: skipped; daily limit of "
+                f"{MAX_ORDERS_PER_SYMBOL_PER_DAY} orders reached."
+            )
+            continue
+        if total_orders_today >= MAX_ORDERS_PER_DAY:
+            print(f"Daily limit of {MAX_ORDERS_PER_DAY} total orders reached.")
+            break
+
         position = positions.get(symbol)
         if decision["signal"] == "BUY":
             if position is not None:
@@ -239,6 +307,7 @@ def submit_paper_orders(trading_client, decisions, order_notional):
                 notional=order_notional,
                 side=OrderSide.BUY,
                 time_in_force=TimeInForce.DAY,
+                client_order_id=client_order_id,
             )
             trading_client.submit_order(order_data=request)
             print(f"{symbol}: PAPER BUY submitted (notional=${order_notional:.2f}).")
@@ -255,9 +324,16 @@ def submit_paper_orders(trading_client, decisions, order_notional):
                 qty=quantity,
                 side=OrderSide.SELL,
                 time_in_force=TimeInForce.DAY,
+                client_order_id=client_order_id,
             )
             trading_client.submit_order(order_data=request)
             print(f"{symbol}: PAPER SELL submitted (qty={quantity:g}).")
+        else:
+            continue
+
+        daily_order_counts[symbol] += 1
+        total_orders_today += 1
+        seen_bar_order_ids[symbol].add(client_order_id)
 
 
 def parse_args():
@@ -303,6 +379,10 @@ def main():
         "Training targets are changes over six subsequent stored observations; "
         "gaps in historical bars mean that is not always exactly 30 minutes."
     )
+    print(
+        f"Order limits: {MAX_ORDERS_PER_SYMBOL_PER_DAY} orders per stock per "
+        f"New York trading day; {MAX_ORDERS_PER_DAY} total for this algorithm."
+    )
 
     key, secret = get_credentials()
     try:
@@ -325,8 +405,9 @@ def main():
             print(f"{symbol}: skipped; not enough completed bars for features.")
             continue
 
-        prediction = float(models[symbol].predict(live_features)[0])
+        prediction = float(models[symbol].predict(live_features[FEATURES])[0])
         live_price = float(live_features["close"].iloc[0])
+        timestamp = live_features["timestamp"].iloc[0]
         signal = get_decision(
             prediction, args.buy_threshold, args.sell_threshold
         )
@@ -334,9 +415,10 @@ def main():
             "prediction": prediction,
             "live_price": live_price,
             "signal": signal,
+            "timestamp": timestamp,
         }
         print(
-            f"{symbol}: latest close=${live_price:.2f}, "
+            f"{symbol}: latest completed bar {timestamp}, close=${live_price:.2f}, "
             f"predicted six-bar change=${prediction:+.4f} -> {signal}"
         )
 
