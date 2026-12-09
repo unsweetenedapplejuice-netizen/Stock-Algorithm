@@ -1,0 +1,38 @@
+name: Linear Regression Paper Trading
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Stagger this after the hierarchical-clustering workflow.
+    - cron: "25 18 * * 1-5"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linear-regression-paper-trading
+  cancel-in-progress: false
+
+jobs:
+  paper-trading:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Run linear regression paper trader
+        env:
+          ALPACA_API_KEY_FOR_LINEAR_REGRESSION_MODEL: ${{ secrets.ALPACA_API_KEY_FOR_LINEAR_REGRESSION_MODEL }}
+          ALPACA_SECRET_KEY_FOR_LINEAR_REGRESSION_MODEL: ${{ secrets.ALPACA_SECRET_KEY_FOR_LINEAR_REGRESSION_MODEL }}
+        run: python Explore_Stocks_Files/Linear_regression.py --execute

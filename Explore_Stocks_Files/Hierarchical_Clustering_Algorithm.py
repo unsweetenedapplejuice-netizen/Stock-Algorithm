@@ -302,12 +302,13 @@ def get_credentials():
         ) from exc
 
     load_dotenv(ROOT / ".env")
-    key = os.getenv("ALPACA_API_KEY") or os.getenv("APCA_API_KEY_ID")
-    secret = os.getenv("ALPACA_SECRET_KEY") or os.getenv("APCA_API_SECRET_KEY")
+    key = os.getenv("ALPACA_API_KEY_FOR_HIERARCHICAL_CLUSTERING_MODEL")
+    secret = os.getenv("ALPACA_SECRET_KEY_FOR_HIERARCHICAL_CLUSTERING_MODEL")
     if not key or not secret:
         raise RuntimeError(
-            "Set ALPACA_API_KEY and ALPACA_SECRET_KEY in .env or the "
-            "environment (APCA_API_KEY_ID/APCA_API_SECRET_KEY also work)."
+            "Set ALPACA_API_KEY_FOR_HIERARCHICAL_CLUSTERING_MODEL and "
+            "ALPACA_SECRET_KEY_FOR_HIERARCHICAL_CLUSTERING_MODEL in .env "
+            "or the environment."
         )
     return key, secret
 

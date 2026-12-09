@@ -33,6 +33,6 @@ jobs:
 
       - name: Run hierarchical clustering paper trader
         env:
-          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
-          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          ALPACA_API_KEY_FOR_HIERARCHICAL_CLUSTERING_MODEL: ${{ secrets.ALPACA_API_KEY_FOR_HIERARCHICAL_CLUSTERING_MODEL }}
+          ALPACA_SECRET_KEY_FOR_HIERARCHICAL_CLUSTERING_MODEL: ${{ secrets.ALPACA_SECRET_KEY_FOR_HIERARCHICAL_CLUSTERING_MODEL }}
         run: python Explore_Stocks_Files/Hierarchical_Clustering_Algorithm.py --execute
