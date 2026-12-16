@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   schedule:
     # Three weekday runs, two hours apart; scheduled in UTC.
-    - cron: "15 15,17,19 * * 1-5"
+    - cron: "16 15,17,19 * * 1-5"
 
 permissions:
   contents: read
