@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   schedule:
     # Three weekday runs, two hours apart, five minutes after clustering.
-    - cron: "20 15,17,19 * * 1-5"
+    - cron: "21 15,17,19 * * 1-5"
 
 permissions:
   contents: read
